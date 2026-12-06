@@ -12,11 +12,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build-test-push:
+  build-and-test:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
+    outputs:
+      image: ${{ steps.smoke.outputs.image }}
+      caddy_version: ${{ steps.smoke.outputs.caddy_version }}
 
     steps:
       - name: Checkout repository
@@ -55,7 +57,7 @@ jobs:
           docker run --rm --entrypoint /bin/caddy caddy-smoke:test help docker-proxy >/dev/null
 
           # 4. Validate a Caddyfile referencing the Cloudflare DNS provider
-          cat <<'EOF' > validate.Caddyfile
+          cat <<'EOF' > "$RUNNER_TEMP/validate.Caddyfile"
           {
             auto_https off
             admin off
@@ -68,14 +70,14 @@ jobs:
             abort
           }
           EOF
-          chmod 644 validate.Caddyfile
+          chmod 644 "$RUNNER_TEMP/validate.Caddyfile"
           docker run --rm \
-            -v "$PWD/validate.Caddyfile:/Caddyfile:ro" \
+            -v "$RUNNER_TEMP/validate.Caddyfile:/Caddyfile:ro" \
             --entrypoint /bin/caddy \
             caddy-smoke:test validate --adapter caddyfile --config /Caddyfile
 
           # 5. Live hardened container test (mirrors Unraid flags + /bin/healthcheck)
-          cat <<'EOF' > live.Caddyfile
+          cat <<'EOF' > "$RUNNER_TEMP/live.Caddyfile"
           {
             auto_https off
             admin off
@@ -89,7 +91,7 @@ jobs:
             respond 503
           }
           EOF
-          chmod 644 live.Caddyfile
+          chmod 644 "$RUNNER_TEMP/live.Caddyfile"
 
           trap 'docker rm -f caddy-smoke-live >/dev/null 2>&1 || true' EXIT
           docker run -d --name caddy-smoke-live \
@@ -99,7 +101,7 @@ jobs:
             --user 99:100 \
             --tmpfs /config:rw,uid=99,gid=100 \
             --tmpfs /data:rw,uid=99,gid=100 \
-            -v "$PWD/live.Caddyfile:/Caddyfile:ro" \
+            -v "$RUNNER_TEMP/live.Caddyfile:/Caddyfile:ro" \
             --entrypoint /bin/caddy \
             caddy-smoke:test run --adapter caddyfile --config /Caddyfile
 
@@ -126,8 +128,22 @@ jobs:
           echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
           echo "caddy_version=${CADDY_VERSION}" >> "$GITHUB_OUTPUT"
 
+  push:
+    needs: build-and-test
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -135,16 +151,16 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push tested image to GHCR
-        if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64
           push: true
           tags: |
-            ${{ steps.smoke.outputs.image }}:latest
-            ${{ steps.smoke.outputs.image }}:${{ steps.smoke.outputs.caddy_version }}
+            ${{ needs.build-and-test.outputs.image }}:latest
+            ${{ needs.build-and-test.outputs.image }}:${{ needs.build-and-test.outputs.caddy_version }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.version=${{ steps.smoke.outputs.caddy_version }}
+            org.opencontainers.image.version=${{ needs.build-and-test.outputs.caddy_version }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
