@@ -6,6 +6,11 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      no_cache:
+        description: 'Force clean rebuild without Docker cache'
+        type: boolean
+        default: false
 
 concurrency:
   group: build-caddy-${{ github.ref }}
@@ -17,8 +22,8 @@ jobs:
     permissions:
       contents: read
     outputs:
-      image: ${{ steps.smoke.outputs.image }}
-      caddy_version: ${{ steps.smoke.outputs.caddy_version }}
+      image: ${{ steps.meta.outputs.image }}
+      caddy_version: ${{ steps.meta.outputs.caddy_version }}
 
     steps:
       - name: Checkout repository
@@ -36,97 +41,19 @@ jobs:
           push: false
           tags: caddy-smoke:test
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/master' && 'type=gha,mode=max' || '' }}
+          no-cache: ${{ inputs.no_cache || false }}
 
       - name: Run smoke tests
-        id: smoke
+        run: bash tests/smoke.sh caddy-smoke:test
+
+      - name: Extract image metadata
+        id: meta
         run: |
           set -euo pipefail
-
-          # 1. Verify binary runs and extract Caddy version for GHCR tagging
           CADDY_VERSION=$(docker run --rm --entrypoint /bin/caddy caddy-smoke:test version | awk '{print $1}' | sed 's/^v//')
-          echo "Detected Caddy version: ${CADDY_VERSION}"
-          test -n "${CADDY_VERSION}"
-
-          # 2. Verify required third-party modules are compiled in
-          MODULES=$(docker run --rm --entrypoint /bin/caddy caddy-smoke:test list-modules)
-          echo "$MODULES" | grep -qE '^dns\.providers\.cloudflare([[:space:]]|$)'
-          echo "$MODULES" | grep -qE '^docker_proxy([[:space:]]|$)'
-
-          # 3. Verify docker-proxy subcommand is registered
-          docker run --rm --entrypoint /bin/caddy caddy-smoke:test help docker-proxy >/dev/null
-
-          # 4. Validate a Caddyfile referencing the Cloudflare DNS provider
-          cat <<'EOF' > "$RUNNER_TEMP/validate.Caddyfile"
-          {
-            auto_https off
-            admin off
-          }
-          *.example.com {
-            tls {
-              dns cloudflare dummy_token_for_caddy_smoke_test_0000000
-              resolvers 1.1.1.1
-            }
-            abort
-          }
-          EOF
-          chmod 644 "$RUNNER_TEMP/validate.Caddyfile"
-          docker run --rm \
-            -v "$RUNNER_TEMP/validate.Caddyfile:/Caddyfile:ro" \
-            --entrypoint /bin/caddy \
-            caddy-smoke:test validate --adapter caddyfile --config /Caddyfile
-
-          # 5. Live hardened container test (mirrors Unraid flags + /bin/healthcheck)
-          cat <<'EOF' > "$RUNNER_TEMP/live.Caddyfile"
-          {
-            auto_https off
-            admin off
-          }
-          http://127.0.0.1:2020 {
-            bind 127.0.0.1
-            respond 200
-          }
-          http://127.0.0.1:2021 {
-            bind 127.0.0.1
-            respond 503
-          }
-          EOF
-          chmod 644 "$RUNNER_TEMP/live.Caddyfile"
-
-          trap 'docker rm -f caddy-smoke-live >/dev/null 2>&1 || true' EXIT
-          docker run -d --name caddy-smoke-live \
-            --read-only \
-            --cap-drop=ALL \
-            --security-opt=no-new-privileges:true \
-            --user 99:100 \
-            --tmpfs /config:rw,uid=99,gid=100 \
-            --tmpfs /data:rw,uid=99,gid=100 \
-            -v "$RUNNER_TEMP/live.Caddyfile:/Caddyfile:ro" \
-            --entrypoint /bin/caddy \
-            caddy-smoke:test run --adapter caddyfile --config /Caddyfile
-
-          # Wait for HTTP 200 probe
-          for i in $(seq 1 10); do
-            if docker exec caddy-smoke-live /bin/healthcheck http://127.0.0.1:2020; then
-              break
-            fi
-            if [ "$i" -eq 10 ]; then
-              docker logs caddy-smoke-live
-              exit 1
-            fi
-            sleep 0.5
-          done
-
-          # Verify 2-arg file probe + presence of CA certificates in scratch image
-          docker exec caddy-smoke-live /bin/healthcheck http://127.0.0.1:2020 /etc/ssl/certs/ca-certificates.crt
-
-          # Verify failure detection on HTTP 503 and missing file
-          ! docker exec caddy-smoke-live /bin/healthcheck http://127.0.0.1:2021
-          ! docker exec caddy-smoke-live /bin/healthcheck http://127.0.0.1:2020 /nonexistent
-
-          IMAGE="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
-          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
           echo "caddy_version=${CADDY_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
   push:
     needs: build-and-test
