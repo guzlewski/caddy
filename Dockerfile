@@ -16,10 +16,15 @@ RUN go mod init hc && \
     CGO_ENABLED=0 go build -ldflags="-s -w" -o /usr/bin/healthcheck .
 
 FROM scratch
+
 ENV XDG_CONFIG_HOME=/config
 ENV XDG_DATA_HOME=/data
+
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /usr/bin/caddy /bin/caddy
 COPY --from=builder /usr/bin/healthcheck /bin/healthcheck
+
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=15s CMD ["/bin/healthcheck"]
+
 ENTRYPOINT ["/bin/caddy"]
 CMD ["docker-proxy"]
