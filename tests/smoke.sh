@@ -102,6 +102,7 @@ docker exec -e CADDY_DOCKER_MODE=controller -e DOCKER_HOST=tcp://127.0.0.1:2020 
 ! docker exec -e CADDY_DOCKER_MODE=controller -e DOCKER_HOST=tcp://127.0.0.1:2021 -e XDG_CONFIG_HOME=/tmp/cfg "$CONTAINER_NAME" /bin/healthcheck
 
 echo "6. Checking CA certificates in scratch image..."
-docker export "$CONTAINER_NAME" | tar -tf - | grep -qE '^(\./)?etc/ssl/certs/ca-certificates\.crt$'
+FILES="$(docker export "$CONTAINER_NAME" | tar -tf -)"
+grep -qE '^(\./)?etc/ssl/certs/ca-certificates\.crt$' <<< "$FILES"
 
 echo "All smoke tests passed for ${IMAGE}."
