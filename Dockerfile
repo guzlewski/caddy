@@ -24,7 +24,8 @@ COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /usr/bin/caddy /bin/caddy
 COPY --from=builder /usr/bin/healthcheck /bin/healthcheck
 
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=15s CMD ["/bin/healthcheck"]
+HEALTHCHECK --timeout=5s --start-period=15s \
+    CMD ["/bin/healthcheck"]
 
 ENTRYPOINT ["/bin/caddy"]
 CMD ["docker-proxy"]
