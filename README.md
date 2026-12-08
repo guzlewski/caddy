@@ -17,74 +17,31 @@ Images are built, smoke-tested and pushed from `master` by GitHub Actions.
 
 ## Usage
 
-The default command is `caddy docker-proxy`. Caddy stores its config in `/config` and
-its certificates and other state in `/data`. The image runs as `65534:65534` (`nobody`) by
-default and is meant to run as a non-root, read-only container, in either of
-caddy-docker-proxy's setups:
+The image runs as a non-root, read-only container (`65534:65534`, i.e. `nobody`, by
+default). Caddy stores its config in `/config` and its certificates and other state in
+`/data`.
 
-- **Standalone** (default): one container watches Docker and serves traffic.
-- **Controller and server**: one container watches Docker and generates the config, another
-  serves traffic and never touches Docker.
+The most secure setup, used in the first example below, splits caddy-docker-proxy into
+three containers:
+
+- **socket-proxy**: the only container with the Docker socket; allows only the read-only
+  calls caddy-docker-proxy needs.
+- **controller**: watches Docker through the socket proxy and generates the config; has no
+  internet access.
+- **server**: serves traffic and never touches Docker.
+
+Other setups are described in [Other setups](#other-setups).
 
 The user and group IDs in the examples are Unraid's: containers run as `99:100`
 (`nobody:users`), and the Docker socket belongs to group `281`. On other hosts, use any
 unprivileged user, use the host's `docker` group (`stat -c %g /var/run/docker.sock`)
 wherever the socket is read, and change every `99` to match.
 
-### Standalone
+### Socket proxy, controller and server
 
-Caddy reads the Docker API either from the socket itself or through any Docker socket proxy
-(e.g. [wollomatic/socket-proxy](https://github.com/wollomatic/socket-proxy) or
-[tecnativa/docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy)), set with
-`DOCKER_HOST`. The proxy must allow `/_ping`, and `GET` on `info`, `events`,
-`containers/json` and `networks`.
-
-```yaml
-services:
-  caddy:
-    image: ghcr.io/guzlewski/caddy:latest
-    restart: unless-stopped
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ['no-new-privileges:true']
-    user: '99:281'                     # Unraid: 281 = docker group; '99:100' when using a proxy
-    ports: ['80:80', '443:443', '443:443/udp']
-    environment:
-      CADDY_INGRESS_NETWORKS: proxy_network
-      # Through a socket proxy instead of the socket (see below):
-      # DOCKER_HOST: tcp://socket-proxy:2375
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro   # remove when using DOCKER_HOST
-      - ./data:/data
-    tmpfs: ['/config:size=8m,uid=99,mode=0700']
-    networks: [proxy_network]
-
-  # Example app, served at https://whoami.example.com
-  whoami:
-    image: traefik/whoami
-    networks: [proxy_network]
-    labels:
-      caddy: whoami.example.com
-      caddy.reverse_proxy: '{{upstreams 80}}'
-
-networks:
-  proxy_network:
-    name: proxy_network
-```
-
-Mounting the socket is the simplest setup, but `:ro` does not limit what the Docker API
-allows: anyone who takes over Caddy controls Docker, i.e. the host. A socket proxy that only
-allows the calls above avoids that. Put the proxy on its own `internal: true` network that
-only Caddy joins, not on `proxy_network`: a TCP socket proxy does not check who connects, so
-every app on a shared network could use it too.
-
-### Controller and server
-
-This is the most locked-down setup. The server faces the internet and has no access to
-Docker at all. The controller talks to a
-[socket-proxy](https://github.com/wollomatic/socket-proxy) that only allows the read-only
-calls it needs, over a unix socket on a shared tmpfs volume, and the controller itself has
-no internet access.
+The server faces the internet and has no access to Docker at all. The controller talks to
+[wollomatic/socket-proxy](https://github.com/wollomatic/socket-proxy) over a unix socket on
+a shared tmpfs volume, and the controller itself has no internet access.
 
 ```yaml
 x-hardening: &hardening
@@ -214,6 +171,84 @@ any file it can read, e.g. the Cloudflare token
 With the Docker socket mounted directly, a label can even proxy to the socket, i.e. hand out
 the host. Only run images you trust, check `docker inspect` for labels you did not write,
 and keep the Cloudflare token limited to `Zone:DNS:Edit` on the zones Caddy serves.
+
+### Other setups
+
+#### Controller and server without a socket proxy
+
+The controller can read the Docker socket directly instead of going through the socket
+proxy. Start from the example above, remove the `socket-proxy` service and the
+`docker_socket` volume, and change the controller to the following (keeping its labels):
+
+```yaml
+  controller:
+    <<: *hardening
+    image: ghcr.io/guzlewski/caddy:latest
+    user: '99:281'                     # Unraid: 281 = docker group (owns the socket)
+    environment:
+      CADDY_DOCKER_MODE: controller
+      CADDY_CONTROLLER_NETWORK: 172.31.255.0/24
+      CADDY_INGRESS_NETWORKS: proxy_network
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    tmpfs: ['/config:size=1m,uid=99,mode=0700']
+    networks: [caddy_network]
+```
+
+The server is unchanged and still has no access to Docker. The controller has no internet
+access, but `:ro` does not limit what the Docker API allows: whoever takes over the
+controller controls Docker, i.e. the host.
+
+#### Standalone
+
+caddy-docker-proxy's default is **standalone** mode: a single container both watches Docker
+and serves traffic, so the internet-facing process also has access to the Docker API. This
+is what runs without `CADDY_DOCKER_MODE`.
+
+In standalone mode Caddy reads the Docker API either from the socket itself or through a
+Docker socket proxy set with `DOCKER_HOST`
+(e.g. [wollomatic/socket-proxy](https://github.com/wollomatic/socket-proxy) or
+[tecnativa/docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy)). The
+proxy must allow `/_ping`, and `GET` on `info`, `events`, `containers/json` and `networks`.
+
+```yaml
+services:
+  caddy:
+    image: ghcr.io/guzlewski/caddy:latest
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    user: '99:281'                     # Unraid: 281 = docker group; '99:100' when using a proxy
+    ports: ['80:80', '443:443', '443:443/udp']
+    environment:
+      CADDY_INGRESS_NETWORKS: proxy_network
+      # Through a socket proxy instead of the socket (see below):
+      # DOCKER_HOST: tcp://socket-proxy:2375
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro   # remove when using DOCKER_HOST
+      - ./data:/data
+    tmpfs: ['/config:size=8m,uid=99,mode=0700']
+    networks: [proxy_network]
+
+  # Example app, served at https://whoami.example.com
+  whoami:
+    image: traefik/whoami
+    networks: [proxy_network]
+    labels:
+      caddy: whoami.example.com
+      caddy.reverse_proxy: '{{upstreams 80}}'
+
+networks:
+  proxy_network:
+    name: proxy_network
+```
+
+Mounting the socket is the simplest setup, but `:ro` does not limit what the Docker API
+allows: anyone who takes over Caddy controls Docker, i.e. the host. A socket proxy that only
+allows the calls above avoids that. Put the proxy on its own `internal: true` network that
+only Caddy joins, not on `proxy_network`: a TCP socket proxy does not check who connects, so
+every app on a shared network could use it too.
 
 ## Healthcheck
 
