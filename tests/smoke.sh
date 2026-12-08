@@ -1,32 +1,76 @@
 #!/usr/bin/env bash
+# Smoke tests for the Caddy image.
+# Usage: tests/smoke.sh IMAGE      e.g. tests/smoke.sh ghcr.io/owner/caddy:latest
+# The standalone test mounts the host's Docker socket (DOCKER_SOCK, default /var/run/docker.sock).
 set -euo pipefail
+umask 022
 
-IMAGE="${1:-caddy-smoke:test}"
-CONTAINER_NAME="caddy-smoke-live-$$"
-TMP_DIR="$(mktemp -d)"
-chmod 755 "$TMP_DIR"
+IMAGE="${1:?usage: tests/smoke.sh IMAGE}"
+DOCKER_SOCK="${DOCKER_SOCK:-/var/run/docker.sock}"
+LIVE="caddy-smoke-$$"
+STANDALONE="caddy-smoke-standalone-$$"
+CONTAINER="$LIVE"     # container the healthcheck helpers run in
+WORKDIR="$(mktemp -d)"
+chmod 755 "$WORKDIR"  # the container runs as a non-root user and must read mounted files
+trap 'docker rm -f "$LIVE" "$STANDALONE" >/dev/null 2>&1 || true; rm -rf "$WORKDIR"' EXIT
 
-cleanup() {
-  docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
-  rm -rf "$TMP_DIR"
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+section() { printf '\n== %s\n' "$*"; }
+pass()    { echo "   ok    $*"; }
+fail()    { echo "   FAIL  $*" >&2; exit 1; }
+
+# Run a one-off caddy command in a throwaway container.
+caddy() { docker run --rm "$IMAGE" "$@"; }
+
+# Run /bin/healthcheck inside $CONTAINER; arguments are extra `docker exec` flags.
+healthcheck() { docker exec "$@" "$CONTAINER" /bin/healthcheck 2>&1; }
+
+expect_healthy() {
+  local description=$1; shift
+  local output
+  if output=$(healthcheck "$@"); then pass "healthy    $description"; else fail "$description: $output"; fi
 }
-trap cleanup EXIT
 
-echo "1. Checking Caddy binary and version..."
-CADDY_VERSION="$(docker run --rm --entrypoint /bin/caddy "$IMAGE" version | awk '{print $1}' | sed 's/^v//')"
-echo "   Detected Caddy version: ${CADDY_VERSION}"
-test -n "$CADDY_VERSION"
+expect_unhealthy() {
+  local description=$1; shift
+  if healthcheck "$@" >/dev/null; then fail "$description: healthcheck passed but should fail"; fi
+  pass "unhealthy  $description"
+}
 
-echo "2. Checking compiled third-party modules..."
-MODULES="$(docker run --rm --entrypoint /bin/caddy "$IMAGE" list-modules)"
-echo "$MODULES" | grep -qE '^dns\.providers\.cloudflare([[:space:]]|$)'
-echo "$MODULES" | grep -qE '^docker_proxy([[:space:]]|$)'
+wait_until_healthy() {
+  for _ in {1..20}; do
+    healthcheck >/dev/null && return 0
+    sleep 0.5
+  done
+  docker logs "$CONTAINER" >&2
+  fail "container did not become healthy"
+}
 
-echo "3. Checking docker-proxy subcommand..."
-docker run --rm --entrypoint /bin/caddy "$IMAGE" help docker-proxy >/dev/null
+# ---------------------------------------------------------------------------
+section "Caddy binary"
+# ---------------------------------------------------------------------------
 
-echo "4. Validating Caddyfile with Cloudflare DNS provider..."
-cat <<'EOF' > "$TMP_DIR/validate.Caddyfile"
+version="$(caddy version | awk '{sub(/^v/, "", $1); print $1}')"
+[ -n "$version" ] || fail "caddy version printed nothing"
+pass "caddy version: $version"
+
+modules="$(caddy list-modules | awk '{print $1}')"
+for module in dns.providers.cloudflare docker_proxy; do
+  grep -qxF "$module" <<< "$modules" || fail "module missing: $module"
+  pass "module present: $module"
+done
+
+caddy help docker-proxy >/dev/null || fail "docker-proxy subcommand missing"
+pass "docker-proxy subcommand available"
+
+# ---------------------------------------------------------------------------
+section "Config validation (Cloudflare DNS provider)"
+# ---------------------------------------------------------------------------
+
+cat > "$WORKDIR/validate.Caddyfile" <<'EOF'
 {
   auto_https off
   admin off
@@ -39,14 +83,19 @@ cat <<'EOF' > "$TMP_DIR/validate.Caddyfile"
   abort
 }
 EOF
-chmod 644 "$TMP_DIR/validate.Caddyfile"
-docker run --rm \
-  -v "$TMP_DIR/validate.Caddyfile:/Caddyfile:ro" \
-  --entrypoint /bin/caddy \
-  "$IMAGE" validate --adapter caddyfile --config /Caddyfile
 
-echo "5. Running live hardened container and healthcheck tests..."
-cat <<'EOF' > "$TMP_DIR/live.Caddyfile"
+output="$(docker run --rm -v "$WORKDIR/validate.Caddyfile:/Caddyfile:ro" "$IMAGE" \
+  validate --adapter caddyfile --config /Caddyfile 2>&1)" \
+  || fail "Caddyfile with cloudflare DNS did not validate: $output"
+pass "Caddyfile with cloudflare DNS validates"
+
+# ---------------------------------------------------------------------------
+section "Healthcheck in a hardened container (fake Docker APIs)"
+# ---------------------------------------------------------------------------
+
+# Fake Docker APIs: /_ping answers 200 on port 2020 and the unix socket, 503 on port 2021,
+# and on port 2022 redirects to the healthy one on 2020 (redirects must not be followed).
+cat > "$WORKDIR/live.Caddyfile" <<'EOF'
 {
   auto_https off
 }
@@ -58,51 +107,102 @@ http://127.0.0.1:2021 {
   bind 127.0.0.1
   respond /_ping 503
 }
+http://127.0.0.1:2022 {
+  bind 127.0.0.1
+  redir /_ping http://127.0.0.1:2020/_ping
+}
+http:// {
+  bind unix//data/docker.sock
+  respond /_ping 200
+}
 EOF
-: > "$TMP_DIR/empty.Caddyfile"
-chmod 644 "$TMP_DIR/live.Caddyfile" "$TMP_DIR/empty.Caddyfile"
+: > "$WORKDIR/empty.Caddyfile"
+# TLS app only; mentions "http" in an ACME challenge setting, which must not count as an HTTP app
+echo '{"apps":{"tls":{"automation":{"policies":[{"issuers":[{"module":"acme","challenges":{"http":{"disabled":true}}}]}]}}}}' > "$WORKDIR/nohttp.json"
 
-docker run -d --name "$CONTAINER_NAME" \
+# Runs plain `caddy run` with CADDY_DOCKER_MODE=server, so the image's healthcheck has no
+# Docker to check; each test overrides the mode and other settings with `docker exec -e`.
+# Mounted autosave files (each directory is used as XDG_CONFIG_HOME):
+#   /tmp/cfg    -> non-empty Caddyfile.autosave      (controller)
+#   /tmp/empty  -> empty Caddyfile.autosave          (controller)
+#   /tmp/nohttp -> autosave.json without an HTTP app (server)
+docker run -d --name "$CONTAINER" \
   --read-only \
   --cap-drop=ALL \
   --security-opt=no-new-privileges:true \
   --user 99:100 \
   --tmpfs /config:rw,uid=99,gid=100 \
   --tmpfs /data:rw,uid=99,gid=100 \
-  -v "$TMP_DIR/live.Caddyfile:/Caddyfile:ro" \
-  -v "$TMP_DIR/live.Caddyfile:/tmp/cfg/caddy/Caddyfile.autosave:ro" \
-  -v "$TMP_DIR/empty.Caddyfile:/tmp/empty/caddy/Caddyfile.autosave:ro" \
-  --entrypoint /bin/caddy \
+  -e CADDY_DOCKER_MODE=server \
+  -v "$WORKDIR/live.Caddyfile:/Caddyfile:ro" \
+  -v "$WORKDIR/live.Caddyfile:/tmp/cfg/caddy/Caddyfile.autosave:ro" \
+  -v "$WORKDIR/empty.Caddyfile:/tmp/empty/caddy/Caddyfile.autosave:ro" \
+  -v "$WORKDIR/nohttp.json:/tmp/nohttp/caddy/autosave.json:ro" \
   "$IMAGE" run --adapter caddyfile --config /Caddyfile >/dev/null
 
-# Wait for admin listener + autosave.json to be ready (default/standalone mode)
-for i in $(seq 1 10); do
-  if docker exec "$CONTAINER_NAME" /bin/healthcheck; then
-    break
-  fi
-  if [ "$i" -eq 10 ]; then
-    docker logs "$CONTAINER_NAME"
-    exit 1
-  fi
-  sleep 0.5
+wait_until_healthy
+pass "healthy    server: admin API and autosave.json are up"
+
+server=(-e CADDY_DOCKER_MODE=server)
+expect_healthy   "server: admin API found via CADDY_CONTROLLER_NETWORK" "${server[@]}" -e CADDY_CONTROLLER_NETWORK=127.0.0.0/8
+expect_unhealthy "server: autosave.json missing"                        "${server[@]}" -e CADDY_CONTROLLER_NETWORK=127.0.0.0/8 -e XDG_CONFIG_HOME=/nonexistent
+expect_unhealthy "server: autosave.json has no HTTP app"                "${server[@]}" -e CADDY_CONTROLLER_NETWORK=127.0.0.0/8 -e XDG_CONFIG_HOME=/tmp/nohttp
+expect_unhealthy "server: no interface in CADDY_CONTROLLER_NETWORK"     "${server[@]}" -e CADDY_CONTROLLER_NETWORK=198.51.100.0/24
+expect_unhealthy "server: invalid entry in CADDY_CONTROLLER_NETWORK"    "${server[@]}" -e CADDY_CONTROLLER_NETWORK=127.0.0.0/8,10.0.0.0/33
+
+if grep -q '"logger":"admin.api"' <<< "$(docker logs "$CONTAINER" 2>&1)"; then
+  fail "server: healthcheck caused admin API log entries"
+fi
+pass "server: healthcheck leaves no admin API log entries"
+
+controller=(-e CADDY_DOCKER_MODE=controller)
+docker_ok=(-e DOCKER_HOST=tcp://127.0.0.1:2020)
+docker_down=(-e DOCKER_HOST=tcp://127.0.0.1:2021)
+expect_healthy   "controller: Docker API ok, Caddyfile.autosave present" "${controller[@]}" "${docker_ok[@]}"   -e XDG_CONFIG_HOME=/tmp/cfg
+expect_unhealthy "controller: Caddyfile.autosave missing"                "${controller[@]}" "${docker_ok[@]}"   -e XDG_CONFIG_HOME=/nonexistent
+expect_unhealthy "controller: Caddyfile.autosave empty"                  "${controller[@]}" "${docker_ok[@]}"   -e XDG_CONFIG_HOME=/tmp/empty
+expect_unhealthy "controller: Docker API returns 503"                    "${controller[@]}" "${docker_down[@]}" -e XDG_CONFIG_HOME=/tmp/cfg
+expect_unhealthy "controller: Docker API redirects elsewhere"            "${controller[@]}" -e DOCKER_HOST=tcp://127.0.0.1:2022 -e XDG_CONFIG_HOME=/tmp/cfg
+expect_healthy   "controller: Docker API over unix socket"               "${controller[@]}" -e DOCKER_HOST=unix:///data/docker.sock -e XDG_CONFIG_HOME=/tmp/cfg
+expect_unhealthy "controller: unsupported DOCKER_HOST scheme"            "${controller[@]}" -e DOCKER_HOST=ssh://example.com -e XDG_CONFIG_HOME=/tmp/cfg
+
+standalone=(-e CADDY_DOCKER_MODE=standalone)
+expect_healthy   "standalone: Docker API ok, HTTP app loaded"             "${standalone[@]}" "${docker_ok[@]}"
+expect_unhealthy "standalone: Docker API returns 503"                    "${standalone[@]}" "${docker_down[@]}"
+expect_unhealthy "standalone: autosave.json missing"                     "${standalone[@]}" "${docker_ok[@]}" -e XDG_CONFIG_HOME=/nonexistent
+
+# ---------------------------------------------------------------------------
+section "Files bundled into the scratch image"
+# ---------------------------------------------------------------------------
+
+files="$(docker export "$CONTAINER" | tar -tf - | sed 's|^\./||')"
+for file in etc/ssl/certs/ca-certificates.crt etc/mime.types usr/share/zoneinfo/UTC; do
+  grep -qxF "$file" <<< "$files" || fail "file missing: /$file"
+  pass "file present: /$file"
 done
 
-# Server mode: valid CIDR passes; missing autosave.json or wrong CIDR fails
-docker exec -e CADDY_DOCKER_MODE=server -e CADDY_CONTROLLER_NETWORK=127.0.0.0/8 "$CONTAINER_NAME" /bin/healthcheck
-! docker exec -e CADDY_DOCKER_MODE=server -e CADDY_CONTROLLER_NETWORK=127.0.0.0/8 -e XDG_CONFIG_HOME=/nonexistent "$CONTAINER_NAME" /bin/healthcheck
-! docker exec -e CADDY_DOCKER_MODE=server -e CADDY_CONTROLLER_NETWORK=198.51.100.0/24 "$CONTAINER_NAME" /bin/healthcheck
+# ---------------------------------------------------------------------------
+section "Standalone caddy-docker-proxy against the real Docker API"
+# ---------------------------------------------------------------------------
 
-# Zero-log check: server healthcheck must not trigger admin.api log entries
-! docker logs "$CONTAINER_NAME" 2>&1 | grep -q '"logger":"admin.api"'
+# Default command (docker-proxy) without CADDY_DOCKER_MODE, i.e. standalone mode.
+# The container serves one site defined by its own labels.
+docker run -d --name "$STANDALONE" \
+  --read-only \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges:true \
+  --user "99:$(stat -c %g "$DOCKER_SOCK")" \
+  --tmpfs /config:rw,uid=99,gid=100 \
+  --tmpfs /data:rw,uid=99,gid=100 \
+  -v "$DOCKER_SOCK:/var/run/docker.sock:ro" \
+  --label caddy=http://:8080 \
+  --label caddy.respond=ok \
+  "$IMAGE" >/dev/null
+CONTAINER="$STANDALONE"
 
-# Controller mode: HEAD /_ping 200 + non-empty Caddyfile.autosave passes; missing/empty file or 503 fails
-docker exec -e CADDY_DOCKER_MODE=controller -e DOCKER_HOST=tcp://127.0.0.1:2020 -e XDG_CONFIG_HOME=/tmp/cfg "$CONTAINER_NAME" /bin/healthcheck
-! docker exec -e CADDY_DOCKER_MODE=controller -e DOCKER_HOST=tcp://127.0.0.1:2020 -e XDG_CONFIG_HOME=/nonexistent "$CONTAINER_NAME" /bin/healthcheck
-! docker exec -e CADDY_DOCKER_MODE=controller -e DOCKER_HOST=tcp://127.0.0.1:2020 -e XDG_CONFIG_HOME=/tmp/empty "$CONTAINER_NAME" /bin/healthcheck
-! docker exec -e CADDY_DOCKER_MODE=controller -e DOCKER_HOST=tcp://127.0.0.1:2021 -e XDG_CONFIG_HOME=/tmp/cfg "$CONTAINER_NAME" /bin/healthcheck
+wait_until_healthy
+pass "healthy    standalone (default): Docker API ok, site from labels loaded"
+expect_unhealthy "standalone (default): Docker API unreachable"          -e DOCKER_HOST=unix:///nonexistent.sock
+expect_healthy   "server: Docker API not checked"                        -e CADDY_DOCKER_MODE=server -e DOCKER_HOST=unix:///nonexistent.sock
 
-echo "6. Checking CA certificates in scratch image..."
-FILES="$(docker export "$CONTAINER_NAME" | tar -tf -)"
-grep -qE '^(\./)?etc/ssl/certs/ca-certificates\.crt$' <<< "$FILES"
-
-echo "All smoke tests passed for ${IMAGE}."
+printf '\nAll smoke tests passed for %s.\n' "$IMAGE"
