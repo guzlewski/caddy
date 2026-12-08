@@ -100,7 +100,7 @@ services:
     user: '99:281'                     # Unraid: 281 = docker group (owns the socket)
     environment:
       SP_ALLOWHEALTHCHECK: 'true'
-      SP_ALLOW_GET: '^/v\d+\.\d+/(info|events|containers/json|networks)$'
+      SP_ALLOW_GET: '/v\d+\.\d+/(info|events|containers/json|networks)'
       SP_ALLOW_HEAD: /_ping            # used by the controller's healthcheck
       SP_PROXYSOCKETENDPOINT: /socket/docker.sock
       SP_STOPONWATCHDOG: 'true'
