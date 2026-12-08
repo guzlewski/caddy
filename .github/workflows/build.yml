@@ -17,58 +17,92 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build-and-test:
+  build:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      PUBLISH: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}
     outputs:
       image: ${{ steps.meta.outputs.image }}
-      caddy_version: ${{ steps.meta.outputs.caddy_version }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - name: Read image name and Caddy version
+        id: meta
+        run: |
+          version="$(sed -n 's/^FROM caddy:\([0-9.]*\)-builder.*/\1/p' Dockerfile)"
+          [ -n "$version" ] || { echo "::error::Caddy version not found in Dockerfile"; exit 1; }
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - name: Build image locally for testing
+      - name: Build image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           platforms: linux/amd64
           load: true
-          push: false
-          tags: caddy-smoke:test
+          tags: |
+            ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: ${{ github.ref == 'refs/heads/master' && 'type=gha,mode=max' || '' }}
           no-cache: ${{ inputs.no_cache || false }}
 
       - name: Run smoke tests
-        run: bash tests/smoke.sh caddy-smoke:test
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: bash tests/smoke.sh "$IMAGE:latest"
 
-      - name: Extract image metadata
-        id: meta
+      - name: Check Caddy version matches the tag
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          set -euo pipefail
-          CADDY_VERSION=$(docker run --rm --entrypoint /bin/caddy caddy-smoke:test version | awk '{print $1}' | sed 's/^v//')
-          echo "caddy_version=${CADDY_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          actual="$(docker run --rm "$IMAGE:latest" version | awk '{sub(/^v/, "", $1); print $1}')"
+          [ "$actual" = "$VERSION" ] \
+            || { echo "::error::Image runs Caddy ${actual}, Dockerfile says ${VERSION}"; exit 1; }
+
+      - name: Save tested image
+        if: env.PUBLISH == 'true'
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: docker save "$IMAGE" | gzip > "$RUNNER_TEMP/image.tar.gz"
+
+      - name: Upload tested image
+        if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: image
+          path: ${{ runner.temp }}/image.tar.gz
+          retention-days: 1
+          compression-level: 0
 
   push:
-    needs: build-and-test
+    needs: build
     if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
       packages: write
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Download tested image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: image
+          path: ${{ runner.temp }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Load tested image
+        run: docker load --input "$RUNNER_TEMP/image.tar.gz"
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -78,16 +112,6 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push tested image to GHCR
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ${{ needs.build-and-test.outputs.image }}:latest
-            ${{ needs.build-and-test.outputs.image }}:${{ needs.build-and-test.outputs.caddy_version }}
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.version=${{ needs.build-and-test.outputs.caddy_version }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+        run: docker push --all-tags "$IMAGE"

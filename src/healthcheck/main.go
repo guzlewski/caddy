@@ -1,9 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -23,12 +24,24 @@ func main() {
 }
 
 func run() error {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("CADDY_DOCKER_MODE"))) {
+	switch mode() {
 	case "controller":
 		return checkController()
+	case "standalone":
+		if err := headPing(os.Getenv("DOCKER_HOST")); err != nil {
+			return err
+		}
+		return checkServer()
 	default:
 		return checkServer()
 	}
+}
+
+func mode() string {
+	if m := strings.ToLower(strings.TrimSpace(os.Getenv("CADDY_DOCKER_MODE"))); m != "" {
+		return m
+	}
+	return "standalone"
 }
 
 func checkServer() error {
@@ -50,8 +63,14 @@ func checkServer() error {
 	if err != nil {
 		return err
 	}
-	if !bytes.Contains(data, []byte(`"apps"`)) || !bytes.Contains(data, []byte(`"http"`)) {
-		return errors.New("no HTTP config loaded in autosave.json")
+	var cfg struct {
+		Apps map[string]json.RawMessage `json:"apps"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return fmt.Errorf("invalid autosave.json: %w", err)
+	}
+	if _, ok := cfg.Apps["http"]; !ok {
+		return errors.New("no HTTP app in autosave.json")
 	}
 	return nil
 }
@@ -87,7 +106,13 @@ func headPing(rawHost string) error {
 		return errors.New("unsupported DOCKER_HOST: " + raw)
 	}
 
-	client := &http.Client{Timeout: timeout, Transport: tr}
+	client := &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Head(url)
 	if err != nil {
 		return err
@@ -115,22 +140,35 @@ func configPath(name string) string {
 }
 
 func findIPInCIDRs(cidrs string) (string, error) {
+	var prefixes []netip.Prefix
+	for _, part := range strings.Split(cidrs, ",") {
+		if part = strings.TrimSpace(part); part == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(part)
+		if err != nil {
+			return "", fmt.Errorf("invalid CADDY_CONTROLLER_NETWORK entry %q: %w", part, err)
+		}
+		prefixes = append(prefixes, prefix)
+	}
+
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return "", err
 	}
-	for _, part := range strings.Split(cidrs, ",") {
-		prefix, err := netip.ParsePrefix(strings.TrimSpace(part))
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok {
-				continue
+	var ips []netip.Addr
+	for _, a := range addrs {
+		if ipNet, ok := a.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(ipNet.IP); ok {
+				ips = append(ips, ip.Unmap())
 			}
-			if ip, ok := netip.AddrFromSlice(ipNet.IP); ok && prefix.Contains(ip.Unmap()) {
-				return ip.Unmap().String(), nil
+		}
+	}
+
+	for _, prefix := range prefixes {
+		for _, ip := range ips {
+			if prefix.Contains(ip) {
+				return ip.String(), nil
 			}
 		}
 	}
