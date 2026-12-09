@@ -4,6 +4,8 @@
     "config:best-practices",
     "customManagers:dockerfileVersions"
   ],
+  "assignees": ["guzlewski"],
+  "assignAutomerge": true,
   "packageRules": [
     {
       "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
