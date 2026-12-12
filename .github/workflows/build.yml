@@ -18,6 +18,9 @@ on:
         type: boolean
         default: false
 
+env:
+  PLATFORMS: linux/amd64,linux/arm64
+
 concurrency:
   group: build-caddy-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -27,11 +30,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    env:
-      PUBLISH: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}
     outputs:
       image: ${{ steps.meta.outputs.image }}
       package: ${{ steps.meta.outputs.package }}
+      version: ${{ steps.meta.outputs.version }}
 
     steps:
       - name: Checkout repository
@@ -40,7 +42,7 @@ jobs:
       - name: Read image, package and Caddy version
         id: meta
         run: |
-          version="$(sed -n 's/^FROM caddy:\([0-9.]*\)-builder.*/\1/p' Dockerfile)"
+          version="$(sed -n 's/^FROM .*caddy:\([0-9.]*\)-builder.*/\1/p' Dockerfile)"
           [ -n "$version" ] || { echo "::error::Caddy version not found in Dockerfile"; exit 1; }
           repo="${GITHUB_REPOSITORY,,}"
           {
@@ -56,11 +58,9 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
-          platforms: linux/amd64
-          load: true
-          tags: |
-            ${{ steps.meta.outputs.image }}:latest
-            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}
+          platforms: ${{ env.PLATFORMS }}
+          outputs: type=oci,dest=${{ runner.temp }}/images/image.tar
+          provenance: false
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
@@ -69,68 +69,98 @@ jobs:
           cache-to: ${{ github.ref == 'refs/heads/master' && 'type=gha,mode=max' || '' }}
           no-cache: ${{ inputs.no_cache || false }}
 
-      - name: Run smoke tests
+      - name: Split image per platform
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          for platform in ${PLATFORMS//,/ }; do
+            arch="${platform#*/}"
+            skopeo copy --override-arch "$arch" \
+              "oci-archive:$RUNNER_TEMP/images/image.tar" \
+              "docker-archive:$RUNNER_TEMP/images/image-$arch.tar:$IMAGE:latest"
+          done
+
+      - name: Upload images
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: images
+          path: ${{ runner.temp }}/images
+          retention-days: 1
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    name: test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: ${{ needs.build.outputs.image }}
+      VERSION: ${{ needs.build.outputs.version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: images
+          path: ${{ runner.temp }}/images
+
+      - name: Load image
+        run: |
+          docker load --input "$RUNNER_TEMP/images/image-$ARCH.tar"
+          actual="$(docker image inspect --format '{{.Architecture}}' "$IMAGE:latest")"
+          [ "$actual" = "$ARCH" ] \
+            || { echo "::error::Loaded a ${actual} image, expected ${ARCH}"; exit 1; }
+
+      - name: Run smoke tests
         run: bash tests/smoke.sh "$IMAGE:latest"
 
       - name: Check Caddy version matches the tag
-        env:
-          IMAGE: ${{ steps.meta.outputs.image }}
-          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           actual="$(docker run --rm "$IMAGE:latest" version | awk '{sub(/^v/, "", $1); print $1}')"
           [ "$actual" = "$VERSION" ] \
             || { echo "::error::Image runs Caddy ${actual}, Dockerfile says ${VERSION}"; exit 1; }
 
-      - name: Save tested image
-        if: env.PUBLISH == 'true'
-        env:
-          IMAGE: ${{ steps.meta.outputs.image }}
-        run: docker save "$IMAGE" | gzip > "$RUNNER_TEMP/image.tar.gz"
-
-      - name: Upload tested image
-        if: env.PUBLISH == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: image
-          path: ${{ runner.temp }}/image.tar.gz
-          retention-days: 1
-          compression-level: 0
-
   push:
-    needs: build
+    needs: [build, test]
     if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       packages: write
 
     steps:
-      - name: Download tested image
+      - name: Download images
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: image
-          path: ${{ runner.temp }}
-
-      - name: Load tested image
-        run: docker load --input "$RUNNER_TEMP/image.tar.gz"
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          name: images
+          path: ${{ runner.temp }}/images
 
       - name: Push tested image to GHCR
         env:
           IMAGE: ${{ needs.build.outputs.image }}
-        run: docker push --all-tags "$IMAGE"
+          VERSION: ${{ needs.build.outputs.version }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          skopeo login ghcr.io --username "$REGISTRY_USER" --password-stdin <<< "$REGISTRY_TOKEN"
+          for tag in "$VERSION" latest; do
+            skopeo copy --all --preserve-digests \
+              "oci-archive:$RUNNER_TEMP/images/image.tar" "docker://$IMAGE:$tag"
+          done
 
       - name: Delete old untagged images
-        uses: actions/delete-package-versions@e5bc658cc4c965c472efe991f8beea3981499c55 # v5
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
-          package-name: ${{ needs.build.outputs.package }}
-          package-type: container
-          delete-only-untagged-versions: 'true'
-          min-versions-to-keep: 5
+          package: ${{ needs.build.outputs.package }}
+          keep-n-untagged: 5

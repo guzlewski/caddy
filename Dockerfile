@@ -1,4 +1,4 @@
-FROM caddy:2.11.9-builder-alpine@sha256:eb9c50343f779a125fd9d5fc3fbafcde2bafb6d61454af0bdad174f3a4eb6ae6 AS builder
+FROM --platform=$BUILDPLATFORM caddy:2.11.9-builder-alpine@sha256:eb9c50343f779a125fd9d5fc3fbafcde2bafb6d61454af0bdad174f3a4eb6ae6 AS builder
 
 FROM builder AS caddy
 
@@ -10,15 +10,19 @@ ARG CLOUDFLARE_VERSION=v0.2.4
 # renovate: datasource=go depName=github.com/lucaslorentz/caddy-docker-proxy/v2
 ARG DOCKER_PROXY_VERSION=v2.13.1
 
-RUN XCADDY_SETCAP=0 xcaddy build \
+ARG TARGETOS TARGETARCH TARGETVARIANT
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
+    XCADDY_SETCAP=0 xcaddy build \
     --output /usr/bin/caddy \
     --with github.com/caddy-dns/cloudflare@${CLOUDFLARE_VERSION} \
     --with github.com/lucaslorentz/caddy-docker-proxy/v2@${DOCKER_PROXY_VERSION}
 
 FROM builder AS healthcheck
 
+ARG TARGETOS TARGETARCH TARGETVARIANT
 COPY src/healthcheck/main.go /src/
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/bin/healthcheck /src/main.go
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
+    go build -trimpath -ldflags="-s -w" -o /usr/bin/healthcheck /src/main.go
 
 FROM scratch
 

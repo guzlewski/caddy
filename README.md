@@ -13,7 +13,9 @@ ghcr.io/guzlewski/caddy:latest
 ghcr.io/guzlewski/caddy:<caddy version>    e.g. 2.11.9
 ```
 
-Images are built, smoke-tested and pushed from `master` by GitHub Actions.
+Both tags are multi-arch images for `linux/amd64` and `linux/arm64`; Docker pulls the right
+one automatically. Images are built, smoke-tested on native amd64 and arm64 runners, and
+pushed from `master` by GitHub Actions.
 
 ## Usage
 
