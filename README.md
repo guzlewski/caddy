@@ -1,9 +1,11 @@
-# Caddy with Docker Proxy and Cloudflare DNS
+# Caddy with Docker Proxy and Cloudflare
 
 A minimal Caddy image built `FROM scratch` with these plugins:
 
 - [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy): builds the Caddy config from Docker labels
 - [caddy-dns/cloudflare](https://github.com/caddy-dns/cloudflare): ACME DNS-01 challenges through Cloudflare
+- [caddy-cloudflare-ip](https://github.com/guzlewski/caddy-cloudflare-ip): Cloudflare's IP ranges for
+  `trusted_proxies`, so Caddy sees the real client IP behind Cloudflare's proxy
 
 The image contains only the `caddy` binary, a small healthcheck binary, CA certificates,
 `/etc/mime.types` (for serving static files) and timezone data.
@@ -162,6 +164,22 @@ To see the Caddyfile the controller generated (the image has no shell or `cat`, 
 ```sh
 docker compose exec controller caddy fmt /config/caddy/Caddyfile.autosave
 ```
+
+### Behind Cloudflare's proxy
+
+When sites are proxied by Cloudflare (orange cloud), Caddy sees Cloudflare's IPs as the
+clients. To log and match on the real client IP, add these labels to the controller:
+
+```yaml
+      caddy.servers.trusted_proxies: cloudflare
+      caddy.servers.client_ip_headers: CF-Connecting-IP
+```
+
+Only requests from Cloudflare's IP ranges may set the client IP; Cloudflare overwrites
+`CF-Connecting-IP`, so clients cannot spoof it. Don't add `X-Forwarded-For`: Cloudflare
+appends to it, so its first entry is whatever the client sent. The server downloads the
+ranges and refreshes them hourly; until the first download succeeds it uses a snapshot built
+into the image.
 
 ### Labels are configuration
 

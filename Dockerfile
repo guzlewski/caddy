@@ -7,6 +7,8 @@ RUN apk add --no-cache mailcap tzdata \
 
 # renovate: datasource=go depName=github.com/caddy-dns/cloudflare
 ARG CLOUDFLARE_VERSION=v0.2.4
+# renovate: datasource=go depName=github.com/guzlewski/caddy-cloudflare-ip
+ARG CLOUDFLARE_IP_VERSION=v0.1.0
 # renovate: datasource=go depName=github.com/lucaslorentz/caddy-docker-proxy/v2
 ARG DOCKER_PROXY_VERSION=v2.13.1
 
@@ -15,6 +17,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
     XCADDY_SETCAP=0 xcaddy build \
     --output /usr/bin/caddy \
     --with github.com/caddy-dns/cloudflare@${CLOUDFLARE_VERSION} \
+    --with github.com/guzlewski/caddy-cloudflare-ip/src@${CLOUDFLARE_IP_VERSION} \
     --with github.com/lucaslorentz/caddy-docker-proxy/v2@${DOCKER_PROXY_VERSION}
 
 FROM builder AS healthcheck
