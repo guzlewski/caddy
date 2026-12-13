@@ -8,7 +8,7 @@ RUN apk add --no-cache mailcap tzdata \
 # renovate: datasource=go depName=github.com/caddy-dns/cloudflare
 ARG CLOUDFLARE_DNS_VERSION=v0.2.4
 # renovate: datasource=go depName=github.com/guzlewski/caddy-cloudflare-ip
-ARG CLOUDFLARE_IP_VERSION=v0.1.0
+ARG CLOUDFLARE_IP_VERSION=v0.1.1
 # renovate: datasource=go depName=github.com/lucaslorentz/caddy-docker-proxy/v2
 ARG DOCKER_PROXY_VERSION=v2.13.1
 
