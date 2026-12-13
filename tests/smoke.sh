@@ -58,7 +58,7 @@ version="$(caddy version | awk '{sub(/^v/, "", $1); print $1}')"
 pass "caddy version: $version"
 
 modules="$(caddy list-modules | awk '{print $1}')"
-for module in dns.providers.cloudflare docker_proxy; do
+for module in dns.providers.cloudflare http.ip_sources.cloudflare docker_proxy; do
   grep -qxF "$module" <<< "$modules" || fail "module missing: $module"
   pass "module present: $module"
 done
@@ -67,13 +67,17 @@ caddy help docker-proxy >/dev/null || fail "docker-proxy subcommand missing"
 pass "docker-proxy subcommand available"
 
 # ---------------------------------------------------------------------------
-section "Config validation (Cloudflare DNS provider)"
+section "Config validation (Cloudflare DNS provider and IP ranges)"
 # ---------------------------------------------------------------------------
 
 cat > "$WORKDIR/validate.Caddyfile" <<'EOF'
 {
   auto_https off
   admin off
+  servers {
+    trusted_proxies cloudflare
+    client_ip_headers CF-Connecting-IP
+  }
 }
 *.example.com {
   tls {
@@ -86,8 +90,8 @@ EOF
 
 output="$(docker run --rm -v "$WORKDIR/validate.Caddyfile:/Caddyfile:ro" "$IMAGE" \
   validate --adapter caddyfile --config /Caddyfile 2>&1)" \
-  || fail "Caddyfile with cloudflare DNS did not validate: $output"
-pass "Caddyfile with cloudflare DNS validates"
+  || fail "Caddyfile with Cloudflare DNS and IP ranges did not validate: $output"
+pass "Caddyfile with Cloudflare DNS and IP ranges validates"
 
 # ---------------------------------------------------------------------------
 section "Healthcheck in a hardened container (fake Docker APIs)"
