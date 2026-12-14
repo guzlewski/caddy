@@ -181,6 +181,23 @@ appends to it, so its first entry is whatever the client sent. The server downlo
 ranges and refreshes them hourly; until the first download succeeds it uses a snapshot built
 into the image.
 
+If other proxies on your network also forward traffic to Caddy, trust them too with
+`private_ranges` (or list their IPs, e.g. `cloudflare 192.168.1.10`):
+
+```yaml
+      caddy.servers.trusted_proxies: cloudflare private_ranges
+```
+
+Caddy then believes the `CF-Connecting-IP` header in every request from those proxies. A proxy
+normally passes on the headers its clients send, so a client could add
+`CF-Connecting-IP: 1.2.3.4` and Caddy would log and match it as `1.2.3.4`. To prevent that,
+configure each of those proxies to replace `CF-Connecting-IP` with the IP of the client
+connecting to it, e.g. in nginx:
+
+```nginx
+proxy_set_header CF-Connecting-IP $remote_addr;
+```
+
 ### Labels are configuration
 
 caddy-docker-proxy turns the `caddy*` labels of **every** container on the host into Caddy
@@ -312,3 +329,7 @@ The smoke tests start a standalone container against the host's Docker socket
 (`/var/run/docker.sock`, or set `DOCKER_SOCK`), so they need access to it.
 
 Plugin versions are pinned in the `Dockerfile` and kept up to date by Renovate.
+
+## License
+
+[MIT](LICENSE)
