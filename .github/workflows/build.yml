@@ -17,6 +17,8 @@ on:
         description: 'Force clean rebuild without Docker cache'
         type: boolean
 
+permissions: {}
+
 env:
   PLATFORMS: linux/amd64,linux/arm64
 
@@ -127,13 +129,7 @@ jobs:
             || { echo "::error::Loaded a ${actual} image, expected ${ARCH}"; exit 1; }
 
       - name: Run smoke tests
-        run: bash tests/smoke.sh "$IMAGE:latest"
-
-      - name: Check Caddy version matches the tag
-        run: |
-          actual="$(docker run --rm "$IMAGE:latest" version | awk '{sub(/^v/, "", $1); print $1}')"
-          [ "$actual" = "$VERSION" ] \
-            || { echo "::error::Image runs Caddy ${actual}, Dockerfile says ${VERSION}"; exit 1; }
+        run: EXPECTED_VERSION="$VERSION" bash tests/smoke.sh "$IMAGE:latest"
 
   push:
     needs: [build, test]
@@ -167,3 +163,4 @@ jobs:
         with:
           package: ${{ needs.build.outputs.package }}
           keep-n-untagged: 5
+          older-than: 90 days

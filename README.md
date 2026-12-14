@@ -20,8 +20,8 @@ one automatically. Images are built, smoke-tested on native amd64 and arm64 runn
 pushed from `master` by GitHub Actions.
 
 Both tags are rebuilt whenever a plugin or the base image is updated, so `2.11.9` can change
-without a new Caddy release. Pin the digest (`ghcr.io/guzlewski/caddy@sha256:…`) for an exact
-build.
+without a new Caddy release. For an exact build, pin the digest
+(`ghcr.io/guzlewski/caddy@sha256:…`); images are kept for at least 90 days after they are pushed.
 
 ## Usage
 
@@ -41,9 +41,10 @@ three containers:
 Other setups are described in [Other setups](#other-setups).
 
 The user and group IDs in the examples are Unraid's: containers run as `99:100`
-(`nobody:users`), and the Docker socket belongs to group `281`. On other hosts, use any
-unprivileged user, use the host's `docker` group (`stat -c %g /var/run/docker.sock`)
-wherever the socket is read, and change every `99` to match.
+(`nobody:users`), and the Docker socket belongs to group `281`, which is added with
+`group_add` wherever the socket is read. On other hosts, use any unprivileged user, put the
+host's `docker` group (`stat -c %g /var/run/docker.sock`) in `group_add`, and change every
+`99` to match.
 
 ### Socket proxy, controller and server
 
@@ -62,7 +63,8 @@ services:
   socket-proxy:
     <<: *hardening
     image: ghcr.io/wollomatic/socket-proxy:1
-    user: '99:281'                     # Unraid: 281 = docker group (owns the socket)
+    user: '99:100'
+    group_add: ['281']                 # Unraid: docker group (owns the socket)
     environment:
       SP_ALLOWHEALTHCHECK: 'true'
       SP_ALLOW_GET: '/v\d+\.\d+/(info|events|containers/json|networks)'
@@ -156,7 +158,12 @@ Notes:
   Docker sets `net.ipv4.ip_unprivileged_port_start=0` in containers by default. Other
   runtimes (e.g. rootless Podman) may need that sysctl set explicitly.
 - `CADDY_CONTROLLER_NETWORK` must be the same on both containers: the server opens its admin
-  API on its IP in that network, and the controller pushes the config there.
+  API on its IP in that network, and the controller pushes the config there. Leave
+  `CADDY_ADMIN` unset on both. Each push moves the server's admin API to the controller's
+  `CADDY_ADMIN`, so a value must be the same on both and be port 2019 on the server's fixed
+  IP in that network (e.g. `tcp/172.31.255.2:2019` with an `ipv4_address`). Never use `off`
+  on the server, which blocks the pushes, or a wildcard such as `:2019`, which opens the
+  admin API, without any Host check, to every network the server is on.
 - Both containers keep `/config` on a tmpfs. Its contents are regenerated on every start
   (the controller rebuilds the Caddyfile from Docker labels, the server gets its config from
   the controller), so the autosave files the healthcheck reads always come from the
@@ -185,14 +192,21 @@ appends to it, so its first entry is whatever the client sent. The server downlo
 ranges and refreshes them hourly; until the first download succeeds it uses a snapshot built
 into the image.
 
-If other proxies on your network also forward traffic to Caddy, trust them too with
-`private_ranges` (or list their IPs, e.g. `cloudflare 192.168.1.10`):
+If other proxies on your network also forward traffic to Caddy, trust them too by listing
+their IPs or CIDRs:
 
 ```yaml
-      caddy.servers.trusted_proxies: cloudflare private_ranges
+      caddy.servers.trusted_proxies: cloudflare 192.168.1.10
 ```
 
-Caddy then believes the `CF-Connecting-IP` header in every request from those proxies. A proxy
+`private_ranges` trusts all private IPs, but only use it if no client can reach Caddy from
+one. Docker's userland proxy (e.g. for IPv6 clients) and rootless port forwarding make
+clients appear to come from the bridge gateway, a private IP, so any client could set its own
+IP. For the same reason, never list a Docker bridge gateway (e.g. `172.18.0.1`) as a proxy.
+Check that `remote_ip` in Caddy's access log is the real client for direct requests over both
+IPv4 and IPv6.
+
+Caddy believes the `CF-Connecting-IP` header in every request from trusted proxies. A proxy
 normally passes on the headers its clients send, so a client could add
 `CF-Connecting-IP: 1.2.3.4` and Caddy would log and match it as `1.2.3.4`. To prevent that,
 configure each of those proxies to replace `CF-Connecting-IP` with the IP of the client
@@ -225,7 +239,8 @@ proxy. Start from the example above, remove the `socket-proxy` service and the
   controller:
     <<: *hardening
     image: ghcr.io/guzlewski/caddy:latest
-    user: '99:281'                     # Unraid: 281 = docker group (owns the socket)
+    user: '99:100'
+    group_add: ['281']                 # Unraid: docker group (owns the socket)
     environment:
       CADDY_DOCKER_MODE: controller
       CADDY_CONTROLLER_NETWORK: 172.31.255.0/24
@@ -260,7 +275,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ['no-new-privileges:true']
-    user: '99:281'                     # Unraid: 281 = docker group; '99:100' when using a proxy
+    user: '99:100'
+    group_add: ['281']                 # Unraid: docker group; remove when using DOCKER_HOST
     ports: ['80:80', '443:443', '443:443/udp']
     environment:
       CADDY_INGRESS_NETWORKS: proxy_network
@@ -298,21 +314,22 @@ variables as caddy-docker-proxy and checks different things depending on the mod
 
 | Mode           | Healthy when |
 |----------------|--------------|
-| `server`       | The admin API accepts TCP connections on port 2019, and `autosave.json` contains an HTTP app. |
+| `server`       | The admin API accepts connections, and `autosave.json` contains an HTTP app. |
 | `standalone`   | The Docker API answers `HEAD /_ping` with 2xx, and the `server` checks pass. |
 | `controller`   | The Docker API answers `HEAD /_ping` with 2xx, and `Caddyfile.autosave` exists and is not empty. |
 
-The mode comes from `CADDY_DOCKER_MODE` and defaults to `standalone`, like
-caddy-docker-proxy. Set the mode with `CADDY_DOCKER_MODE`, not with the `--mode` flag: the
+The mode comes from `CADDY_DOCKER_MODE`; like caddy-docker-proxy, any other value means
+`standalone`. Set the mode with `CADDY_DOCKER_MODE`, not with the `--mode` flag: the
 healthcheck does not read command-line flags.
 
 Other environment variables it uses:
 
 | Variable                   | Effect |
 |----------------------------|--------|
-| `CADDY_CONTROLLER_NETWORK` | Server and standalone mode: comma-separated CIDRs. The admin API is checked on this container's IP in that network instead of `127.0.0.1`. An invalid entry makes the check fail. |
-| `DOCKER_HOST`              | Controller and standalone mode: Docker API address. Supports `unix://`, `tcp://` and `http://`; defaults to `unix:///var/run/docker.sock`. |
-| `XDG_CONFIG_HOME`          | Where the autosave files are read from (`$XDG_CONFIG_HOME/caddy/`); defaults to `/config`. |
+| `CADDY_ADMIN`              | Server and standalone mode: the admin API address, e.g. `localhost:2999` or `tcp/172.31.255.2:2019`; `off` skips the admin API check. Defaults to port 2019 on `127.0.0.1`, or in server mode on this container's IP in `CADDY_CONTROLLER_NETWORK`. In server mode it must match the controller's. An `admin` address set with labels is not read. |
+| `CADDY_CONTROLLER_NETWORK` | Server mode without `CADDY_ADMIN`: a CIDR. An invalid CIDR makes the check fail. |
+| `DOCKER_HOST`              | Controller and standalone mode: Docker API address. Supports `unix://`, `tcp://` and `http://` without TLS; defaults to `unix:///var/run/docker.sock`. `CADDY_DOCKER_SOCKETS` is not read. |
+| `XDG_CONFIG_HOME`          | Where the autosave files are read from (`$XDG_CONFIG_HOME/caddy/`); the image sets it to `/config`. |
 
 In standalone and server mode the container is unhealthy until at least one site is
 configured, because there is no HTTP app to serve until then.
