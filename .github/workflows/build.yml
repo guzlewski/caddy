@@ -16,7 +16,6 @@ on:
       no_cache:
         description: 'Force clean rebuild without Docker cache'
         type: boolean
-        default: false
 
 env:
   PLATFORMS: linux/amd64,linux/arm64
