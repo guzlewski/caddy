@@ -1,5 +1,8 @@
 FROM --platform=$BUILDPLATFORM caddy:2.11.9-builder-alpine@sha256:9b3b78b3c3217d80a9c3b1ed0bef225f88a08b13b6ab49d2acb9c25236ce2d8b AS builder
 
+ARG TARGETOS TARGETARCH
+ENV CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
+
 FROM builder AS caddy
 
 RUN apk add --no-cache mailcap tzdata \
@@ -12,9 +15,7 @@ ARG CLOUDFLARE_IP_VERSION=v0.1.1
 # renovate: datasource=go depName=github.com/lucaslorentz/caddy-docker-proxy/v2
 ARG DOCKER_PROXY_VERSION=v2.13.1
 
-ARG TARGETOS TARGETARCH TARGETVARIANT
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
-    XCADDY_SETCAP=0 xcaddy build \
+RUN XCADDY_SETCAP=0 xcaddy build \
     --output /usr/bin/caddy \
     --with github.com/caddy-dns/cloudflare@${CLOUDFLARE_DNS_VERSION} \
     --with github.com/guzlewski/caddy-cloudflare-ip/src@${CLOUDFLARE_IP_VERSION} \
@@ -22,10 +23,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
 
 FROM builder AS healthcheck
 
-ARG TARGETOS TARGETARCH TARGETVARIANT
 COPY src/healthcheck/main.go /src/
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
-    go build -trimpath -ldflags="-s -w" -o /usr/bin/healthcheck /src/main.go
+RUN go build -trimpath -ldflags="-s -w" -o /usr/bin/healthcheck /src/main.go
 
 FROM scratch
 
