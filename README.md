@@ -19,6 +19,10 @@ Both tags are multi-arch images for `linux/amd64` and `linux/arm64`; Docker pull
 one automatically. Images are built, smoke-tested on native amd64 and arm64 runners, and
 pushed from `master` by GitHub Actions.
 
+Both tags are rebuilt whenever a plugin or the base image is updated, so `2.11.9` can change
+without a new Caddy release. Pin the digest (`ghcr.io/guzlewski/caddy@sha256:…`) for an exact
+build.
+
 ## Usage
 
 The image runs as a non-root, read-only container (`65534:65534`, i.e. `nobody`, by
