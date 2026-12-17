@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Usage: tests/smoke.sh IMAGE      e.g. tests/smoke.sh ghcr.io/owner/caddy:latest
-# Set EXPECTED_VERSION to also check the Caddy version, e.g. EXPECTED_VERSION=2.11.9.
+# Usage: tests/smoke.sh IMAGE, for example tests/smoke.sh ghcr.io/owner/caddy:latest
+# Set EXPECTED_VERSION to also check the Caddy version, for example EXPECTED_VERSION=2.11.9.
 # The standalone test mounts the host's Docker socket (DOCKER_SOCK, default /var/run/docker.sock).
 set -euo pipefail
 umask 022
@@ -181,7 +181,7 @@ done
 
 section "Standalone caddy-docker-proxy against the real Docker API"
 
-# Default command (docker-proxy) without CADDY_DOCKER_MODE, i.e. standalone mode.
+# Default command (docker-proxy) without CADDY_DOCKER_MODE, which is standalone mode.
 # The container serves one site defined by its own labels.
 docker run -d --name "$STANDALONE" \
   --read-only \

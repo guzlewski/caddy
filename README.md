@@ -345,7 +345,7 @@ To limit that risk:
 - Check `docker inspect` for labels you didn't write.
 - Limit the Cloudflare token to `Zone:DNS:Edit` on the zones Caddy serves.
 
-## Healthcheck
+## Health check
 
 The image has a built-in `HEALTHCHECK` that runs `caddy healthcheck`. It reads the same
 environment variables as caddy-docker-proxy and checks different things depending on the mode:
@@ -360,7 +360,7 @@ The mode comes from `CADDY_DOCKER_MODE`, and, as in caddy-docker-proxy, any othe
 `standalone`. Set the mode with `CADDY_DOCKER_MODE`, not with the `--mode` flag: the healthcheck
 doesn't read command-line flags.
 
-The healthcheck also reads the following environment variables:
+The health check also reads the following environment variables:
 
 | Variable | Description |
 |---|---|
