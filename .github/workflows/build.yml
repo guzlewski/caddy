@@ -8,7 +8,7 @@ on:
     paths:
       - Dockerfile
       - .dockerignore
-      - src/**
+      - healthcheck/**
       - tests/**
       - .github/workflows/build.yml
   workflow_dispatch:
@@ -21,12 +21,43 @@ permissions: {}
 
 env:
   PLATFORMS: linux/amd64,linux/arm64
+  # renovate: datasource=github-releases depName=golangci/golangci-lint
+  GOLANGCI_LINT_VERSION: v2.16.0
 
 concurrency:
   group: build-caddy-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: healthcheck
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Lint the healthcheck
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: healthcheck
+
+      - name: Check go.mod and go.sum are tidy
+        run: go mod tidy -diff
+
   build:
     runs-on: ubuntu-latest
     permissions:
@@ -66,6 +97,7 @@ jobs:
           provenance: false
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
@@ -132,7 +164,7 @@ jobs:
         run: EXPECTED_VERSION="$VERSION" bash tests/smoke.sh "$IMAGE:latest"
 
   push:
-    needs: [build, test]
+    needs: [lint, build, test]
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
