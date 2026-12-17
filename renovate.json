@@ -2,14 +2,30 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:best-practices",
-    "customManagers:dockerfileVersions"
+    "customManagers:dockerfileVersions",
+    "customManagers:githubActionsVersions"
   ],
   "assignees": ["guzlewski"],
   "assignAutomerge": true,
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "automerge": true
+  },
   "packageRules": [
     {
       "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
+      "minimumReleaseAge": "3 days",
       "automerge": true
+    },
+    {
+      "description": "Review updates by hand: this action runs with permission to write packages",
+      "matchPackageNames": ["dataaxiom/ghcr-cleanup-action"],
+      "automerge": false
+    },
+    {
+      "description": "Only minimums for the healthcheck; the builder image and caddy-docker-proxy set the built versions",
+      "matchFileNames": ["healthcheck/go.mod"],
+      "enabled": false
     }
   ]
 }
