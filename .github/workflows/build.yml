@@ -94,7 +94,7 @@ jobs:
           context: .
           platforms: ${{ env.PLATFORMS }}
           outputs: type=oci,dest=${{ runner.temp }}/images/image.tar
-          provenance: false
+          provenance: mode=max
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.licenses=MIT
