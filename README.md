@@ -35,6 +35,13 @@ without a new Caddy release. For an exact build, pin the digest:
 `ghcr.io/guzlewski/caddy@sha256:DIGEST`, where `DIGEST` is the image digest from the registry.
 Images are kept for at least 90 days after they're pushed.
 
+Every image has a build provenance attestation that records the commit and workflow it was built
+from. To read it, run the following command:
+
+```sh
+docker buildx imagetools inspect ghcr.io/guzlewski/caddy:latest --format '{{json .Provenance}}'
+```
+
 ## Choose a setup
 
 The image runs as user `65534:65534` (`nobody`) by default. Caddy stores its configuration in
