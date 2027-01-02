@@ -1,0 +1,40 @@
+# Fits the compose.yaml in docs/standalone.md to the smoke tests, like setup.override.yaml, except that the app gets a
+# certificate from Pebble, a certificate authority for tests. Pebble finds Caddy through the alias.
+services:
+  caddy:
+    image: ${IMAGE}
+    group_add: !override ['${DOCKER_GID}']
+    depends_on: [pebble]
+    environment:
+      SSL_CERT_FILE: /pebble.crt
+    volumes:
+      - ../pebble.crt:/pebble.crt:ro,z
+    networks:
+      proxy_network:
+        aliases: [whoami.test]
+    labels:
+      caddy.acme_ca: https://127.0.0.1:1
+      caddy.skip_install_trust: ''
+  pebble:
+    image: ghcr.io/letsencrypt/pebble
+    environment:
+      PEBBLE_VA_NOSLEEP: '1'
+      PEBBLE_WFE_NONCEREJECT: '0'
+    volumes:
+      - ../pebble.crt:/pebble.crt:ro,z
+      - ../pebble.key:/pebble.key:ro,z
+    configs:
+      - source: pebble
+        target: /test/config/pebble-config.json
+    networks: [proxy_network]
+  whoami:
+    depends_on:
+      caddy: {condition: service_healthy}
+    labels:
+      caddy: whoami.test
+      caddy.tls.ca: https://pebble:14000/dir
+configs:
+  pebble:
+    content: |
+      {"pebble": {"listenAddress": "0.0.0.0:14000", "certificate": "/pebble.crt", "privateKey": "/pebble.key",
+        "httpPort": 80, "tlsPort": 443, "retryAfter": {"authz": 1, "order": 1}}}

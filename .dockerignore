@@ -1,2 +1,5 @@
 *
-!healthcheck
+!go.mod
+!plugin.go
+!internal
+**/*_test.go
