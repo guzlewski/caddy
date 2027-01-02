@@ -1,16 +1,22 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": [
-    "config:best-practices",
-    "customManagers:dockerfileVersions",
-    "customManagers:githubActionsVersions"
-  ],
+  "extends": ["config:best-practices", "customManagers:dockerfileVersions", "customManagers:githubActionsVersions"],
   "assignees": ["guzlewski"],
   "assignAutomerge": true,
   "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
     "automerge": true
   },
+  "postUpdateOptions": ["gomodTidy"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update the BuildKit image that builds the release images",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
+      "matchStrings": ["image=(?<depName>moby/buildkit):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)"],
+      "datasourceTemplate": "docker"
+    }
+  ],
   "packageRules": [
     {
       "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
@@ -18,13 +24,21 @@
       "automerge": true
     },
     {
-      "description": "Review updates by hand: this action runs with permission to write packages",
-      "matchPackageNames": ["dataaxiom/ghcr-cleanup-action"],
-      "automerge": false
+      "description": "Merge updates of the builder image at once, because they bring the security fixes in Caddy and Go, which Renovate doesn't recognize",
+      "matchPackageNames": ["docker.io/library/caddy"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "minimumReleaseAge": null
     },
     {
-      "description": "Only minimums for the healthcheck; the builder image and caddy-docker-proxy set the built versions",
-      "matchFileNames": ["healthcheck/go.mod"],
+      "description": "Update Caddy in the Dockerfile and in our go.mod together",
+      "matchPackageNames": ["docker.io/library/caddy", "github.com/caddyserver/caddy/v2"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "groupName": "Caddy"
+    },
+    {
+      "description": "Update only Caddy in our go.mod. The rest are minimums, and a newer one would also change the image",
+      "matchFileNames": ["go.mod"],
+      "matchPackageNames": ["!github.com/caddyserver/caddy/v2"],
       "enabled": false
     }
   ]

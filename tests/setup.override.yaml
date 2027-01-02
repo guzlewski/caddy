@@ -1,0 +1,19 @@
+# Fits the compose.yaml in docs/setup.md to the smoke tests: the tested image and this host's Docker group. smoke.sh itself
+# changes the ports and the networks. No certificate authority is asked for a certificate, so the app needs a name that the
+# wildcard certificate doesn't cover.
+services:
+  socket-proxy:
+    group_add: !override ['${DOCKER_GID}']
+  controller:
+    image: ${IMAGE}
+    labels:
+      caddy.acme_ca: https://127.0.0.1:1
+      # As in docs/cloudflare.md, but it also trusts the test's own requests
+      caddy.servers.trusted_proxies: cloudflare private_ranges
+  server:
+    image: ${IMAGE}
+  whoami:
+    labels:
+      caddy: whoami.test
+      caddy.import: !reset null
+      caddy.tls: internal
